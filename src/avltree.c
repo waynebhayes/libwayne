@@ -554,9 +554,7 @@ Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 				else d2 = getBalance(c);
 				b = d2 > 0 ? getRight(c) : c->left;
 
-				if (b == NULL)  // Deleted node was just before leaf, rotation not possible
-					setBalance(c, 0);
-				else if(d2==d1) // d2!=0, single rotation
+				if(d2==d1) // d2!=0, single rotation
 				{ 
 					if ( getBalance(c) == 0)
 					{
