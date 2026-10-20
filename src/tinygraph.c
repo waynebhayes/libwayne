@@ -37,7 +37,7 @@ TINY_GRAPH *TinyGraphConnect(TINY_GRAPH *G, int i, int j)
 {
     if(TinyGraphAreConnected(G, i, j)) return G;
     if(i==j) assert(G->selfLoops);
-    TSetAdd(G->A[i], j);
+    TSetAdd(G->A[i],j);
     ++G->degree[i];
     if(i==j) assert(G->selfLoops);
     else if(!G->directed){
@@ -51,26 +51,23 @@ TINY_GRAPH *TinyGraphSwapNodes(TINY_GRAPH *G, int u, int v)
 {
     if(u==v) return G;
     // TODO FIXME: there's probably a more efficient way to do this than constructing the whole TINY_GRAPH from scratch...
-    static TINY_GRAPH H; // note this is NOT a pointer
-    H.n = G->n;
-    H.selfLoops = G->selfLoops;
-    H.directed = G->directed;
-    TinyGraphEdgesAllDelete(&H);
+    TINY_GRAPH *H=TinyGraphAlloc(G->n,G->selfLoops,G->directed);
     int i,j, perm[MAX_TSET];
     for(i=0; i<G->n; i++) perm[i]=i; // identity permutation
     perm[u]=v; perm[v]=u;  // swap u and v
-    for(i=0; i<G->n; i++) for(j=0; j<G->n;j++) if(TinyGraphAreConnected(G,i,j)){
+    for(i=0; i<G->n; i++) for(j=(G->directed ? 0 : i); j<G->n;j++) if(TinyGraphAreConnected(G,i,j)!=0){
 	assert(i!=j||G->selfLoops);
-	TinyGraphConnect(&H, perm[i], perm[j]);
+	TinyGraphConnect(H, perm[i], perm[j]);
     }
-    TinyGraphCopy(G, &H);
+    TinyGraphCopy(G, H);
+    TinyGraphFree(H);
     return G;
 }
 
 TINY_GRAPH *TinyGraphEdgesAllDelete(TINY_GRAPH *G)
 {
     int i;
-    for(i=0; i < MAX_TSET; i++)
+    for(i=0; i < G->n; i++)
     {
 	G->degree[i] = 0;
 	TSetEmpty(G->A[i]);
@@ -93,7 +90,7 @@ TINY_GRAPH *TinyGraphDisconnect(TINY_GRAPH *G, int i, int j)
     return G;
 }
 
-Boolean TinyGraphAreConnected(TINY_GRAPH *G, int i, int j)
+TSET TinyGraphAreConnected(TINY_GRAPH *G, int i, int j)
 {
     return TSetIn(G->A[i],j);
 }
@@ -103,7 +100,6 @@ void TinyGraphPrintAdjMatrix(FILE *fp, TINY_GRAPH *G)
     int i, j;
     for(i=0; i<G->n; i++)
     {
-	//fprintf(fp, "%d", !!TinyGraphAreConnected(G,i,0));
 	for(j=0; j<G->n; j++)
 	    fprintf(fp, " %d", !!TinyGraphAreConnected(G,i,j));
 	fprintf(fp, "\n");
@@ -168,9 +164,8 @@ TINY_GRAPH *TinyGraphUnion(TINY_GRAPH *dest, TINY_GRAPH *G1, TINY_GRAPH *G2)
 TINY_GRAPH *TinyGraphCopy(TINY_GRAPH *dest, TINY_GRAPH *G1)
 {
     int i;
-
     if(dest)
-	dest->n = G1->n;
+	dest->n = G1->n, dest->directed=G1->directed;
     else
 	dest = TinyGraphAlloc(G1->n,G1->selfLoops,G1->directed);
 
@@ -183,7 +178,6 @@ TINY_GRAPH *TinyGraphCopy(TINY_GRAPH *dest, TINY_GRAPH *G1)
 	dest->A[i] = TSET_NULLSET;
 	dest->degree[i] = 0;
     }
-
     return dest;
 }
 
@@ -196,7 +190,7 @@ int TinyGraphNumEdges(TINY_GRAPH *G)
 	numSelf +=TinyGraphAreConnected(G,i,i);
     }
     assert(numSelf==0||G->selfLoops);
-    return (numSelf*(1-G->directed)+total)/(2-G->directed);
+    return (total-numSelf*(1-G->directed))/(2-G->directed); //self-edges are counted twice in degree (above) - subtract them out here 
 }
 
 TINY_GRAPH *TinyGraphToUndirected(TINY_GRAPH *G, TINY_GRAPH *H)
@@ -207,6 +201,59 @@ TINY_GRAPH *TinyGraphToUndirected(TINY_GRAPH *G, TINY_GRAPH *H)
 	if(TinyGraphAreConnected(G, i, j))
 	    TinyGraphConnect(H, i, j);
     return H;
+}
+
+TINY_GRAPH *TinyGraphSortPerm(TINY_GRAPH *G, Boolean byCubedSum, int *lab)
+{
+    int i, j, n = G->n;
+    if (byCubedSum) {
+        for (i = 0; i < n - 1; i++) {
+            int best = i;
+            int bestSum = 0;
+            for (int k = 0; k < n; k++)
+                if (TinyGraphAreConnected(G, best, k))
+                    bestSum += G->degree[k] * G->degree[k] * G->degree[k];
+            for (j = i + 1; j < n; j++) {
+                int sum = 0;
+                for (int k = 0; k < n; k++)
+                    if (TinyGraphAreConnected(G, j, k))
+                        sum += G->degree[k] * G->degree[k] * G->degree[k];
+                if (sum < bestSum) {
+                    best = j;
+                    bestSum = sum;
+                }
+            }
+            if (best != i) {
+                TinyGraphSwapNodes(G, i, best);
+                if (lab) {
+                    int t = lab[i];
+                    lab[i] = lab[best];
+                    lab[best] = t;
+                }
+            }
+        }
+    } else {
+        for (i = 0; i < n - 1; i++) {
+            int best = i;
+            for (j = i + 1; j < n; j++)
+                if (G->degree[j] < G->degree[best])
+                    best = j;
+            if (best != i) {
+                TinyGraphSwapNodes(G, i, best);
+                if (lab) {
+                    int t = lab[i];
+                    lab[i] = lab[best];
+                    lab[best] = t;
+                }
+            }
+        }
+    }
+    return G;
+}
+
+TINY_GRAPH *TinyGraphSort(TINY_GRAPH *G, Boolean byCubedSum)
+{
+    return TinyGraphSortPerm(G, byCubedSum, NULL);
 }
 
 unsigned TinyGraphNumReachableNodes(TINY_GRAPH *g, int seed) {

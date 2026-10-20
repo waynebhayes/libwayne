@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -84,6 +85,15 @@ AVLTREE *AvlTreeAlloc(pCmpFcn cmpKey,
     tree->copyInfo = copyInfo ? copyInfo : CopyInt;
     tree->freeInfo = freeInfo ? freeInfo : FreeInt;
     tree->n = 0;
+
+#ifdef AVL_MUTEX_ONLY
+	pthread_mutex_init(&tree->readLock, NULL);
+	pthread_mutex_init(&tree->globalLock, NULL);
+	tree->blockingReaders = 0;
+#else
+    pthread_rwlock_init(&tree->lock, NULL);
+#endif
+
     return tree;
 }
 
@@ -112,11 +122,10 @@ static void Rotate(AVLTREENODE** N, AVLTREENODE* n, int d) {
 	}
 }
 
-
-#define MaxHeight (int)(log(tree->n+2)*4.7852-0.3277)
+#define MaxHeight (int)(log2f(tree->n+2)*1.44-0.328)
 #ifdef VERBOSE
 #define Print AvlPrint(tree->root, 0, 0)
-void AvlPrint(AVLTREENODE *node, unsigned char level, char side)
+static void AvlPrint(AVLTREENODE *node, unsigned char level, char side)
 {
 	if (node == NULL) return;
 	else if (level == 0) printf("(%i)%i\n", getBalance(node), node->info);
@@ -136,7 +145,7 @@ void AvlPrint(AVLTREENODE *node, unsigned char level, char side)
 
 
 // returns height of subtree to calculate balance where needed
-unsigned char CheckBalance(AVLTREENODE *node, unsigned char level)
+static unsigned char CheckBalance(AVLTREENODE *node, unsigned char level)
 {
 	if (getRight(node) && node->left)
 	{
@@ -173,19 +182,37 @@ unsigned char CheckBalance(AVLTREENODE *node, unsigned char level)
     if(ABcmp > 0) { (q) = getRight((p)); } else { (q) = (p); } \
     }
 
-
 void AvlTreeInsert(AVLTREE *tree, foint key, foint info)
 {
 	UnsafeAvlTreeInsert(tree, key, info);
 }
 
+void StartWrite(AVLTREE *tree)
+{
+#ifdef AVL_MUTEX_ONLY
+	pthread_mutex_lock(&tree->globalLock);
+#else
+	pthread_rwlock_wrlock(&tree->lock);
+#endif
+}
+
+void EndWrite(AVLTREE *tree)
+{
+#ifdef AVL_MUTEX_ONLY
+	pthread_mutex_unlock(&tree->globalLock);
+#else
+	pthread_rwlock_unlock(&tree->lock);
+#endif
+}
 
 foint* const UnsafeAvlTreeInsert(AVLTREE *tree, foint key, foint info)
 {
-    AVLTREENODE *p = tree->root, **P = &(tree->root), // P is a locative used to trace the path
-	*a = NULL, **A = NULL, // Critical node
+	AVLTREENODE *a = NULL, **A = NULL, // Critical node
 	*r = NULL; // Starting point for nodes that need their balance recalculated
     int cmp; // Temporary storage of a key comparison
+
+	StartWrite(tree);
+	AVLTREENODE *p = tree->root, **P = &(tree->root); // P is a locative used to trace the path
 
 	#ifdef VERBOSE
 	int traversal_steps = 0;
@@ -219,7 +246,6 @@ foint* const UnsafeAvlTreeInsert(AVLTREE *tree, foint key, foint info)
 	#ifdef VERBOSE
 	int worst = MaxHeight;
 	printf("Insertion took %i STEPS to complete with %i ELEMENTS already present; worst case is %i\n", traversal_steps, tree->n, worst);
-	//assert(traversal_steps >= MinHeight && traversal_steps <= worst);
 	assert(traversal_steps <= worst);
 	#endif
 
@@ -229,6 +255,8 @@ foint* const UnsafeAvlTreeInsert(AVLTREE *tree, foint key, foint info)
 		assert(cmp == tree->cmpKey(key, p->key));
 		tree->freeInfo(p->info);
 		p->info = tree->copyInfo(info);
+
+		EndWrite(tree);
 		return &p->info;
     }
 
@@ -298,8 +326,9 @@ foint* const UnsafeAvlTreeInsert(AVLTREE *tree, foint key, foint info)
 	CheckBalance(tree->root, 0);
 	#endif
 
-    tree->n++;
-	return &p->info;
+	tree->n++;
+	EndWrite(tree);
+	return (foint*)((uintptr_t)&p->info | 1); // Modify LSB to be 1 to indicate an element was added
 }
 
 
@@ -323,26 +352,57 @@ Boolean AvlTreeLookup(AVLTREE *tree, foint key, foint *pInfo)
 		return false;
 }
 
+static void StartRead(AVLTREE *tree)
+{
+#ifdef AVL_MUTEX_ONLY
+	pthread_mutex_lock(&tree->readLock);
+	if (++tree->blockingReaders == 1)
+	{
+		assert(pthread_mutex_lock(&tree->globalLock) == 0);
+	}
+	pthread_mutex_unlock(&tree->readLock);
+#else
+	pthread_rwlock_rdlock(&tree->lock);
+#endif
+}
+
+static void EndRead(AVLTREE * tree)
+{
+#ifdef AVL_MUTEX_ONLY
+	pthread_mutex_lock(&tree->readLock);
+	if (--tree->blockingReaders == 0)
+	{
+		assert(pthread_mutex_unlock(&tree->globalLock) == 0);
+	}
+	pthread_mutex_unlock(&tree->readLock);
+#else
+	pthread_rwlock_unlock(&tree->lock);
+#endif
+}
 
 foint* const UnsafeAvlTreeLookup(AVLTREE *tree, foint key)
 {
+    foint* result = NULL;
+    StartRead(tree);
     AVLTREENODE *p = tree->root;
 
     while(p)
     {
 		int cmp = tree->cmpKey(key, p->key);
-		if(cmp == 0) return &p->info;
+		if(cmp == 0) { result = &p->info; break; }
 		else if(cmp < 0) p = p->left;
 		else             p = getRight(p);
-	}
+    }
     
-    return NULL;
+    EndRead(tree);
+    return result;
 }
 
 
 Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 {
-	AVLTREENODE *p = tree->root, **P = &(tree->root); AVLTREENODE *parent = tree->root;
+    StartWrite(tree);
+    AVLTREENODE *p = tree->root, **P = &(tree->root); AVLTREENODE *parent = tree->root;
 
     while(p)
     {
@@ -352,10 +412,10 @@ Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 		parent = p;
 		if(cmp < 0) AssignLocative(P,p,p->left);
 		else RightAssignLocative(P,p,p);
-	}
+    }
     
-    if(!p) return false; // node not found, nothing deleted
-	assert(tree->n > 0);
+    if(!p) { EndWrite(tree); return false; } // node not found, nothing deleted
+    assert(tree->n > 0);
 
 	// At this point, p points to the node we want to delete
 	if (getRight(p) == NULL) 
@@ -386,15 +446,19 @@ Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 		#ifdef VERBOSE
 		if (tree->n > 0) CheckBalance(tree->root, 0);
 		#endif
+		EndWrite(tree);
 		return true; 
 	}
 
 	// Update balance then rotate if necessary
 	if (getBalance(parent) == 0)
-		setBalance(parent, (getRight(parent)==*P || parent==*P) ? -1:1);
+	{
+		p = getNodeFromLocative(P);
+		setBalance(parent, (getRight(parent)==p || parent==p) ? -1:1);
+	}
 	else
 	{ // The height of the subtree has changed; need to check balance potentially all the way to the root
-		STACK *nodePath = StackAlloc(MaxHeight);
+		STACK *nodePath = StackAlloc(Log2(tree->n));
 		StackPush(nodePath, (foint){.v=&(tree->root)}); // Contains locatives
 		p = tree->root;
 		int cmp;
@@ -532,23 +596,34 @@ Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 	if (tree->n > 0) CheckBalance(tree->root, 0);
 	#endif
 
+	EndWrite(tree);
 	return true;
 }
 
-static int AvlTreeTraverseHelper (foint globals, AVLTREENODE *p, pFointTraverseFcn f)
+static int AvlTreeTraverseHelper (foint globals, STACK* delete, AVLTREENODE *p, pFointTraverseFcn f)
 {
     int cont = 1;
     if(p) {
-	if(p->left) cont = AvlTreeTraverseHelper(globals, p->left, f);
+	if(p->left) cont = AvlTreeTraverseHelper(globals, delete, p->left, f);
 	if(cont) cont = f(globals, p->key, p->info);
-	if(cont && getRight(p)) cont = AvlTreeTraverseHelper(globals, getRight(p), f);
+	if(cont == -1) StackPush(delete, p->key);
+	if(cont && getRight(p)) cont = AvlTreeTraverseHelper(globals, delete, getRight(p), f);
     }
     return cont;
 }
 
 int AvlTreeTraverse (foint globals, AVLTREE *tree, pFointTraverseFcn f)
 {
-    return AvlTreeTraverseHelper(globals, tree->root, f);
+	STACK* delete = StackAlloc(Log2(tree->n));
+	StartRead(tree);
+	int result = AvlTreeTraverseHelper(globals, delete, tree->root, f);
+
+	// We can release the read-lock at this point because AvlTreeDelete will acquire write-lock if needed
+	EndRead(tree);
+	while (StackSize(delete) > 0) AvlTreeDelete(tree, StackPop(delete));
+
+	StackFree(delete);
+	return result;
 }
 
 static int _avlTreeSanityNodeCount, _avlTreeSanityPhysicalNodeCount;
@@ -618,6 +693,12 @@ void AvlTreeFree(AVLTREE *tree)
 {
     AvlTreeFreeHelper(tree, tree->root);
     assert(tree->n == 0);
+#ifdef AVL_MUTEX_ONLY
+    pthread_mutex_destroy(&tree->readLock);
+    pthread_mutex_destroy(&tree->globalLock);
+#else
+    pthread_rwlock_destroy(&tree->lock);
+#endif
     free(tree);
 }
 

@@ -11,6 +11,10 @@ extern "C" {
 #include <stdint.h>
 #include "misc.h"   /* for foint */
 
+#if __GNUC__ <= 5 // POSIX rwlock doesn't work in GCC 5.x
+#define AVL_MUTEX_ONLY
+#endif
+#include <pthread.h>
 
 /*-------------------  Types  ------------------*/
 
@@ -39,6 +43,12 @@ typedef struct _avlTree
     pCmpFcn cmpKey;
     pFointCopyFcn copyKey, copyInfo;
     pFointFreeFcn freeKey, freeInfo;
+#ifdef AVL_MUTEX_ONLY
+    pthread_mutex_t readLock, globalLock;
+    int blockingReaders;
+#else
+    pthread_rwlock_t lock;
+#endif
 } AVLTREE;
 
 /*-----------   Function Prototypes  -----------*/
@@ -47,12 +57,20 @@ AVLTREE *AvlTreeAlloc(pCmpFcn cmpKey, pFointCopyFcn copyKey, pFointFreeFcn freeK
     pFointCopyFcn copyInfo, pFointFreeFcn freeInfo);
 
 void AvlTreeInsert(AVLTREE *, foint key, foint info);
-// returns a foint* so that you can modify the element without having to re-insert it, NULL upon failure
+/*
+** UnsafeAvlTreeInsert: returns a foint* so that you can modify the inserted element without
+** having to insert it again. Use this with care and disregard the result as soon as you're done with it,
+** as the pointer could later become invalid.
+*/
 foint* const UnsafeAvlTreeInsert(AVLTREE *, foint key, foint info);
 
 Boolean AvlTreeLookDel (AVLTREE *, foint key, foint *pInfo);
 Boolean AvlTreeLookup(AVLTREE *, foint key, foint *pInfo);
-// returns a foint* so that you can modify the element without having to re-insert it, NULL upon failure
+/*
+** UnsafeAvlTreeLookup: returns a foint* so that you can modify the element at key without having to re-insert it,
+** or NULL if no element is found. Use this with care and disregard the result as soon as you're done with it,
+** as the pointer could later become invalid.
+*/
 foint* const UnsafeAvlTreeLookup(AVLTREE *, foint key);
 Boolean AvlTreeDelete(AVLTREE *, foint key);
 

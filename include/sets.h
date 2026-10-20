@@ -179,7 +179,11 @@ Boolean SSetDictIn(SSETDICT*, SSET);
 void SSetDictFree(SSETDICT*);
 
 #ifndef TINY_SET_SIZE
+#if long_width == 64
+#define TINY_SET_SIZE 16
+#else
 #define TINY_SET_SIZE 8
+#endif
 #endif
 
 #if TINY_SET_SIZE >= 64
