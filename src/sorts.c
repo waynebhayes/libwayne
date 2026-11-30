@@ -518,6 +518,33 @@ int BookendSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
 {
     if(n < 2) return 0;
 
+    // Already in order?  One scan; on unordered input it stops at the first
+    // element out of order, usually after two or three comparisons, and costs
+    // at most n-1 comparisons in all.  Sorted (ties allowed): nothing to do.
+    // Strictly descending: reverse in place, which keeps the sort stable because
+    // no two keys are equal (3 copies per swapped pair, 1.5n in all).
+    {
+	char *A = (char*)a;
+	size_t i = 2; // a[0] and a[1] are compared once, here
+	if(compare(A, A + w) <= 0)
+	{
+	    while(i < n && compare(A + (i-1)*w, A + i*w) <= 0) i++;
+	    if(i == n) return 0;
+	}
+	else
+	{
+	    while(i < n && compare(A + (i-1)*w, A + i*w) > 0) i++;
+	    if(i == n)
+	    {
+		char *tmp = Malloc(w), *lo = A, *hi = A + (n-1)*w;
+		for(; lo < hi; lo += w, hi -= w)
+		    { memcpy(tmp, lo, w); memcpy(lo, hi, w); memcpy(hi, tmp, w); }
+		free(tmp);
+		return 3*(n/2);
+	    }
+	}
+    }
+
     int numBookends = BOOKEND_FACTOR * ((int)log(n) + 1), used = 0, nRuns = 0, p, r;
     size_t bookendSize = n/numBookends + 1, i, merged = 0;
     // every run but the last either used all the bookends, or filled one of them
@@ -949,9 +976,20 @@ int PointerSort(SortFcn Sort, void *a, size_t n, size_t w, pfnCmpFcn compare)
 ** for the full range of space bounds between $log n$ and $n/log n$.
 */
 
+/* Which elements have been output.  A SET starts as a list and becomes a bit
+** vector past its crossover size, but this one always ends up holding all n
+** elements, so FredSort lowers its crossover to the initial list size and it
+** turns into a bit vector after its first few elements.  This is the way to
+** force a SET to be a bit vector (almost) from the start: set crossover =
+** listSize right after SetAlloc; crossover = 0 does NOT work, because SetAdd
+** asserts listSize <= crossover (see the crossover field in sets.h).  (Left as a list, SetIn's cost grew with the
+** number of elements done, making FredSort about 10 times slower at n=2^22.) */
 static SET *fredDone;
+#define FRED_DONE(i) SetIn(fredDone, (i))
+#define FRED_MARK(i) SetAdd(fredDone, (i))
 static void *fredArray;
-static int fredSize, fredWidth;
+static int fredSize;
+static size_t fredWidth;
 static pfnCmpFcn fredCmp;
 
 /*
@@ -962,8 +1000,8 @@ static pfnCmpFcn fredCmp;
 static int FredCmpIndex(const foint fi, const foint fj)
 {
     int i = fi.i, j = fj.i;
-    int cmp = fredCmp((char*)fredArray + i*fredWidth,
-	(char*)fredArray + j*fredWidth);
+    int cmp = fredCmp((char*)fredArray + (size_t)i*fredWidth,	/* size_t: arrays may exceed 2 GiB */
+	(char*)fredArray + (size_t)j*fredWidth);
     assert(0 <= i && i < fredSize);
     assert(0 <= j && j < fredSize);
     if(cmp == 0)
@@ -973,9 +1011,9 @@ static int FredCmpIndex(const foint fi, const foint fj)
 }
 
 /*
-** Use brute force to find the found element in a block, starting at
-** "start" and going for n elements.  Return index of biggest, relative
-** to the entire array, ie, start <= biggest < start + n.
+** Use brute force to find the smallest element not yet output in the block
+** [start, end) (ties go to the lower index, which keeps FredSort stable).
+** Return its index in the whole array, or -1 if the block is used up.
 */
 static int BruteSearch(int start, int end)
 {
@@ -983,7 +1021,7 @@ static int BruteSearch(int start, int end)
 
     for(i=start; i<end; i++)
     {
-	if(SetIn(fredDone, i))
+	if(FRED_DONE(i))
 	    continue;
 
 	if(found == -1)
@@ -998,14 +1036,28 @@ static int BruteSearch(int start, int end)
     return found;
 }
 
+/*
+** FredSort is stable and makes exactly 2n copies (each record into a scratch
+** buffer in sorted order, then back), with about log2(n) + 2 log2(n/log2 n)
+** comparisons per element.  Workspace: n*w bytes, n bits and a heap of
+** n/log2(n) ints.  Not re-entrant (file-scope state), and n must fit in an int.
+** (Nov 2026, Claude: the output buffer was a variable-length array on the stack,
+** which overflowed--silently, under Cygwin--for arrays bigger than the stack; it
+** is now on the heap.  Also: record offsets are computed in size_t, not int, so
+** arrays over 2 GiB work; n < 2 no longer divides by zero; the "done" SET goes
+** straight to a bit vector (see fredDone); and the workspace is freed.
+** FredSort itself never looped; TEST_SORTS's main loops forever
+** by design.)
+*/
 int FredSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
 {
     int i, block, numCopies=0;
+    if(n < 2) return 0;
     int blockSize = Log2(n);	/* floor(log_2(n)) */
     int numBlocks = (n+blockSize-1)/blockSize;
     HEAP *P = HeapAlloc(numBlocks, FredCmpIndex, NULL);
     int outputNext = 0;
-    char output[n*w];
+    char *output = Malloc(n*w);
 
 	int next, nextsBlock, found;
 
@@ -1014,6 +1066,9 @@ int FredSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
     fredWidth = w;
     fredCmp = compare;
     fredDone = SetAlloc(n);
+    /* Become a bit vector as soon as the initial list fills; see fredDone.
+    ** (Not 0: SetAdd asserts listSize <= crossover.) */
+    fredDone->crossover = fredDone->listSize;
 
     /* Initialize the Heap */
     for(block=0; block < numBlocks; block++)
@@ -1033,8 +1088,8 @@ int FredSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
 	memcpy(output + w*outputNext++, (char*)a + w*next, w);
 	++numCopies;
 
-	assert(!SetIn(fredDone, next));
-	SetAdd(fredDone, next);
+	assert(!FRED_DONE(next));
+	FRED_MARK(next);
 	found=BruteSearch(nextsBlock*blockSize,
 	    MIN((nextsBlock+1)*blockSize, n));
 	if(found != -1)
@@ -1043,7 +1098,7 @@ int FredSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
 
     /* sanity checks */
     for(i=0; i<n; i++)
-	assert(SetIn(fredDone,i));
+	assert(FRED_DONE(i));
     assert(HeapSize(P) == 0);
 
     /*
@@ -1051,6 +1106,9 @@ int FredSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
     */
     memcpy(a, output, n*w);
     numCopies += n;
+    free(output);
+    HeapFree(P);
+    SetFree(fredDone);
     return numCopies;
 }
 #endif	/* FREDERICKS */
@@ -1282,7 +1340,7 @@ do
 	stable?"":"un");
 #endif
 
-#if 0	/* FIXME: FredSort has an infinite loop */
+#if 1	/* FredSort (fixed Nov 2026: its output buffer overflowed the stack) */
     printf("fsort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();

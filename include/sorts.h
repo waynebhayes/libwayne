@@ -27,7 +27,7 @@ extern SortFcn
     HeapSort,	    /* nlogn, in-place. */
     MergeSort,	    /* nlogn, but requires n*w extra space. */
     InsertionSort,  /* n^2 insertion sort, in-place. */
-    BookendSort,    /* Wayne's sorting method: nlogn, stable, O(n) extra space. */
+    BookendSort,    /* The endgame of Wayne's "Garage Sort" method: nlogn, stable, O(n) extra space. */
     FredSort;       /* Fredrickson's O(n^2 log n) space*time algorithm */
 extern void InsertionSortInt(int A[],size_t k);
 /*
