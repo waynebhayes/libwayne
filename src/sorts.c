@@ -729,19 +729,27 @@ static int merge(void *L1, size_t n1,    void *L2, size_t n2,
     return numCopies;
 }
 
-int MergeSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
+// One scratch buffer, allocated once on the heap and shared by all recursive calls.
+// (An alloca(n*w) in every call held ~2*n*w bytes of stack and overflowed on large inputs.)
+static int msortRec(char *A, size_t n, size_t w, pfnCmpFcn compare, void *tmp)
 {
     int numCopies = 0;
-    char *A = (char*)a;
-    void *tmp = alloca(n*w);
-    assert(n >= 0);
     if(n < 2)
 	return 0;
-    numCopies += MergeSort(a, n/2, w, compare);
-    numCopies += MergeSort((void*)(A + (n/2)*w), n-n/2, w, compare);
-    numCopies += merge(a, n/2, (void*)(A+(n/2)*w), n-n/2, w, tmp, compare);
-    memcpy(a, tmp, n*w);
-    ++numCopies;
+    numCopies += msortRec(A, n/2, w, compare, tmp);
+    numCopies += msortRec(A + (n/2)*w, n-n/2, w, compare, tmp);
+    numCopies += merge(A, n/2, A+(n/2)*w, n-n/2, w, tmp, compare);
+    memcpy(A, tmp, n*w);
+    return numCopies + 1;
+}
+
+int MergeSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
+{
+    if(n < 2)
+	return 0;
+    void *tmp = Malloc(n*w);
+    int numCopies = msortRec((char*)a, n, w, compare, tmp);
+    Free(tmp);
     return numCopies;
 }
 
