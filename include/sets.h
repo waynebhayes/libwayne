@@ -57,6 +57,9 @@ typedef struct _setType {
     unsigned
 	listSize, // physical list size, starts at SET_MIN_LIST and increases until crossover, then it's reset to zero
 	crossover, // size (in bytes) at which BITVEC representation becomes more space efficient than unordered list
+		// To force a BITVEC (almost) from the start, e.g. for a set that will end up full anyway, set
+		// s->crossover = s->listSize right after SetAlloc: the set converts once its first SET_MIN_LIST
+		// elements are in.  Don't use 0: SetAdd asserts listSize <= crossover.  (See fredDone in sorts.c.)
 	numSorted; // the number of elements of the list that are sorted, ie., sorted from 0 to (numSorted-1) inclusive.
     BITVEC *bitvec; // NULL when using list, otherwise a pointer to the BITVEC being used
     // NOTE: the set may be upgraded at ANY time from list to BITVEC, even if below the crossover; use pointers to decide

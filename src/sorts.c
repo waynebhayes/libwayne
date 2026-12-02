@@ -16,6 +16,7 @@ extern "C" {
 #include "misc.h"
 #include "sorts.h"
 #include "heap.h"	/* for heapsort */
+#include "losertree.h"	/* for the final merge in BookendSort */
 #include "sets.h"
 #include <math.h>
 #include <string.h>
@@ -280,7 +281,9 @@ int BookendSortInts(int *a, size_t n)	// integer-only version, which uses a "dis
 ** Both choices preserve nesting.  If bookend k is full, or a new one is needed
 ** and none is free, all the bookends are merged into one sorted "run" and we
 ** start over (putting x anywhere else would break the nesting).  The runs are
-** merged together at the end using a heap.
+** merged together at the end using a loser tree (losertree.c), which needs about
+** half the comparisons of a heap: the paper's tables, and the timings quoted below,
+** used a heap (tag bookendsort-paper-v0 has that version).
 **
 ** We can't interpolate a bookend's starting position (there's no "distance"
 ** metric with only a comparison function), so each bookend is a circular
@@ -304,7 +307,7 @@ int BookendSortInts(int *a, size_t n)	// integer-only version, which uses a "dis
 ** checked whether this use of it has been published.
 **
 ** There are BOOKEND_FACTOR*(ln(n)+1) bookends, holding about n elements in all.
-** O(n log n); uses O(n*w) extra space (from the heap, not the stack).
+** O(n log n); uses O(n*w) extra space (from the heap, not the stack: the C heap, i.e. malloc).
 **
 ** STABILITY.  Elements that compare equal come out in their original order.
 ** This is purely a property of the algorithm: we don't record any element's
@@ -504,16 +507,6 @@ static size_t BookendMerge(char *dest, int numBookends, BOOKEND *bookend, size_t
     return n;
 }
 
-// Used by the heap to compare the next unmerged element of two runs
-static const char *_runData;
-static size_t *_runNext, _runWidth;
-static pfnCmpFcn _runCompare;
-static int RunCmp(const foint X, const foint Y)
-{
-    int c = _runCompare(_runData + _runWidth * _runNext[X.i], _runData + _runWidth * _runNext[Y.i]);
-    return c ? c : X.i - Y.i; // for stability, ties go to the earlier run
-}
-
 int BookendSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
 {
     if(n < 2) return 0;
@@ -618,29 +611,27 @@ int BookendSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
     runStart[++nRuns] = merged;
     assert(merged == n && nRuns <= maxRuns);
 
-    // STEP 2: merge the runs back into the original array
+    // STEP 2: merge the runs back into the original array.  A loser tree needs one
+    // comparison per level per element, a heap about two.  Its values are the addresses
+    // of the runs' next unmerged elements; ties go to the earlier run (stability).
     size_t *runNext = Malloc(nRuns * sizeof(runNext[0]));
-    _runData = runs;
-    _runNext = runNext;
-    _runWidth = w;
-    _runCompare = compare;
-    HEAP *heap = HeapAlloc(nRuns, (pCmpFcn)RunCmp, NULL);
+    LOSERTREE *tree = LoserAlloc(nRuns, compare);
     for(r=0; r<nRuns; r++)
     {
-	foint f; f.i = r;
 	runNext[r] = runStart[r];
-	HeapInsert(heap, f);
+	LoserSet(tree, r, runs + w*runNext[r]); // every run has at least one element
     }
-    for(i=0; HeapSize(heap) > 0; i++)
+    LoserBuild(tree);
+    for(i=0; (r = LoserWinner(tree)) >= 0; i++)
     {
-	foint f = HeapNext(heap);
-	memcpy(A + w*i, runs + w*runNext[f.i]++, w);
+	memcpy(A + w*i, runs + w*runNext[r]++, w);
 	++numCopies;
-	if(runNext[f.i] < runStart[f.i+1]) HeapInsert(heap, f);
+	if(runNext[r] < runStart[r+1]) LoserAdvance(tree, runs + w*runNext[r]);
+	else LoserRemoveWinner(tree);
     }
     assert(i == n);
 
-    HeapFree(heap);
+    LoserFree(tree);
     free(runNext);
     free(runStart);
     free(runs);
