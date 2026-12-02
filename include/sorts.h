@@ -20,15 +20,25 @@ typedef int (*pfnCmpFcn)(const void*, const void*);
 */
 typedef int SortFcn(void *, size_t nel, size_t width, pfnCmpFcn);
 
-/* some sort funcitons. MergeSort is the only nlogn stable one. */
+/* some sort functions. MergeSort and BookendSort are the stable nlogn ones. */
 extern SortFcn
     QuickSort,	    /* nlogn, in-place.  I just call the stdlib qsort */
     CombSort,	    /* simple, in-place nlogn sort; see BYTE Apr 1991 */
     HeapSort,	    /* nlogn, in-place. */
     MergeSort,	    /* nlogn, but requires n*w extra space. */
     InsertionSort,  /* n^2 insertion sort, in-place. */
-    PileSort,       /* Wayne's sorting method... HayesSort? */
+    BookendSortClassic,    /* The endgame of Wayne's "Garage Sort" method: nlogn, stable, O(n) extra space. */
+    BookendSort,    /* Uber-Bookend, which has 2 variants: fast and lean, and picks between them at runtime */
     FredSort;       /* Fredrickson's O(n^2 log n) space*time algorithm */
+/* BookendSort: bookends made of blocks.  Stable; about 2 copies per record with a
+** workspace of n*w bytes plus O(sqrt(n)) spare blocks (form FAST), else almost in
+** place (form LEAN: only the O(sqrt(n)) spare blocks, about 3 copies).  It picks FAST when the
+** workspace can be had and is no larger than BookendMaxExtra bytes.  The Form
+** variant forces one or the other, for testing.
+*/
+enum { BB_AUTO, BB_FAST, BB_LEAN };
+extern size_t BookendMaxExtra;
+extern int BookendSortForm(void *, size_t nel, size_t width, pfnCmpFcn, int form);
 extern void InsertionSortInt(int A[],size_t k);
 /*
 ** PointerSort is useful for sorting large data items.  In that case, it's
@@ -38,7 +48,7 @@ extern void InsertionSortInt(int A[],size_t k);
 ** space for pointers.  You have to tell it which SortFcn above to use.
 ** (One of the above.)
 */
-#if 1
+#if 0
 #define PointerSort(Sort,a,n,w,compare) Sort(a,n,w,compare)
 #else
 extern int PointerSort(SortFcn, void *, size_t nel, size_t width, pfnCmpFcn);

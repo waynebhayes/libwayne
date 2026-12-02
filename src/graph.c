@@ -320,14 +320,9 @@ static Boolean _rawConnected(GRAPH *G, int i, int j)
     else
 #endif
     {
-	int k, n;
-        unsigned *neighbors;
-        n = G->degree[i];
-        neighbors = G->neighbor[i];
-        for(k=0; k<n; k++)
-            if(neighbors[k] == j)
-                return true;
-        return false;
+	// In an undirected graph j is in i's list iff i is in j's, so scan whichever list is shorter.
+	if(!G->directed && G->degree[j] < G->degree[i]) { int tmp=i; i=j; j=tmp; }
+	return UnsignedArrayHas(G->neighbor[i], 0, G->degree[i], j);
     }
     return false;
 }
@@ -1012,6 +1007,40 @@ int GraphBFS(GRAPH *G, int root, int distance, int *nodeArray, int *distArray)
 	}
     }
     QueueFree(BFSQ);
+    return count;
+}
+
+int GraphBFSLocal(GRAPH *G, int root, int distance, int *nodeArray, int *distArray)
+{
+    int head = 0, count = 0;
+
+    assert(0 <= root && root < G->n);
+    assert(distance >= 0);
+    assert(nodeArray != NULL);
+    assert(distArray != NULL);
+    assert(distArray[root] == -1);
+
+    distArray[root] = 0;
+    nodeArray[count++] = root;
+    while(head < count) /* nodeArray[head..count-1] is the queue */
+    {
+	int v = nodeArray[head++];
+	if(distArray[v] < distance) /* v's neighbors will be within BFS distance */
+	{
+	    int j;
+	    for(j=0; j < G->degree[v]; j++)
+	    {
+		int w = G->neighbor[v][j];
+		if(w == v) assert(G->selfAllowed); // nothing to do; don't add self to a BFS
+		else if(distArray[w] == -1) /* some of the neighbors might have already been visited */
+		{
+		    distArray[w] = distArray[v] + 1;
+		    nodeArray[count++] = w;
+		}
+	    }
+	}
+    }
+    for(head=0; head<count; head++) distArray[nodeArray[head]] = -1; /* leave it as we found it */
     return count;
 }
 
