@@ -76,6 +76,12 @@ int QuickSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
 ** alternately we can merge them more frequently to minimize the number of
 ** piles that are in the MergeQueue.
 */
+#define UINT_INFINITY ((unsigned int)(-1))
+#define INT_INFINITY (UINT_INFINITY/2)
+
+#define INTEGER_BOOKEND 0 // include the integer-only version, BookendSortInt?
+
+#if INTEGER_BOOKEND
 typedef struct {int top, bottom, *a;} BOOKENDInts;
 
 // Merge a bunch of bookends into destination; you must ensure it has space
@@ -167,8 +173,6 @@ int BookendSortInts(int *a, size_t n)	// integer-only version, which uses a "dis
     {
 	bookend[p].a = alloca(bookendSize * sizeof(bookend[0].a[0])); // it's OK not to initialize bottom and top.
     }
-#define UINT_INFINITY ((unsigned int)(-1))
-#define INT_INFINITY (UINT_INFINITY/2)
     // STEP 1: build bookends
     // top and bottom point to the *actual* element and will be equal if there's only one element in the bookend.
     // Thus the number of elements in a bookend is bottom-top+1.
@@ -258,6 +262,7 @@ int BookendSortInts(int *a, size_t n)	// integer-only version, which uses a "dis
     numCopies += nItems;
     return numCopies;
 }
+#endif // INTEGER_BOOKEND
 
 /* Generic Bookend Sort: same interface as the other SortFcn's.
 **
@@ -1221,7 +1226,8 @@ do
     printf("cm: %9d cp: %9d (%gs) %sstable\n", cm, cpCnt, secs,
 	stable?"":"un");
 
-    printf("bSort: "); fflush(stdout);
+#if INTEGER_BOOKEND
+    printf("biSort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
     cpCnt = BookendSortInts(ints, NUM);
@@ -1233,12 +1239,13 @@ do
     }
     printf("cm: %9d cp: %9d (%gs) %sstable\n", cm, cpCnt, secs,
 	stable?"":"un");
+#endif
 
-    printf("psort: "); fflush(stdout);
+    printf("bSort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
-    cpCnt = PointerSort(BookendSort,e, NUM, sizeof(ELEMENT), PreSortCmp);
-    cpCnt += PointerSort(BookendSort,e, NUM, sizeof(ELEMENT), SortCmp);
+    cpCnt  = BookendSort(e, NUM, sizeof(ELEMENT), PreSortCmp);
+    cpCnt += BookendSort(e, NUM, sizeof(ELEMENT), SortCmp);
     cm = _compareCount; secs = uTime()-t;
     stable = true;
     for(i=0; i<NUM-1; i++)
