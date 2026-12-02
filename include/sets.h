@@ -90,8 +90,9 @@ Boolean SetInSafe(const SET *set, unsigned element); /* boolean: 0 or 1 */
 #define SetSmallestElement(S) (S->smallestElement)
 
 // gcc and clang: portable SIMD (SSE2 on x86, NEON on ARM) via vector extensions. Compile with -DLIBWAYNE_NO_SIMD to use
-// plain loops instead (same results, just slower).
-#if defined(__GNUC__) && !LIBWAYNE_NO_SIMD
+// plain loops instead (same results, just slower). Also used only where the CPU really has 16-byte vectors: without
+// them (eg 32-bit x86 without -msse2) gcc emulates the vectors in scalar code, which is no faster and warns (-Wpsabi).
+#if defined(__GNUC__) && !LIBWAYNE_NO_SIMD && (defined(__SSE2__) || defined(__ARM_NEON) || defined(__aarch64__))
 #define _LIBWAYNE_SIMD 1
 typedef unsigned _UnsignedVec4 __attribute__((vector_size(16)));
 typedef int _MaskVec4 __attribute__((vector_size(16))); // result of comparing two _UnsignedVec4s: each lane 0 or -1

@@ -1167,7 +1167,7 @@ int main(void)
 {
     /*assert(NUM*ElementSize <= 16384*1024);*/
     srand48(time(0) + getpid());
-    printf("NUM %d, ElementSize %lud\n", NUM, sizeof(ELEMENT));
+    printf("NUM %d, ElementSize %zu\n", NUM, sizeof(ELEMENT));
 do
 {
     ELEMENT a[NUM], b[NUM], c[NUM], d[NUM], e[NUM], f[NUM], g[NUM];
@@ -1187,10 +1187,8 @@ do
 	for(j=0; j<ElementSize; j += 4)
 	{
 	    unsigned l = lrand48();
-	    a[i].f[j] = l;
-	    a[i].f[j+1] = (l <<= 8);
-	    a[i].f[j+2] = (l <<= 8);
-	    a[i].f[j+3] = (l <<= 8);
+	    int k; // ElementSize needn't be a multiple of 4, so don't write past f[ElementSize-1]
+	    for(k=0; k<4 && j+k < ElementSize; k++, l <<= 8) a[i].f[j+k] = l;
 	}
 	/*ElementDmp(a+i); printf("\n");*/
     }
