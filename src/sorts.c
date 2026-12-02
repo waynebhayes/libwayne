@@ -19,6 +19,7 @@ extern "C" {
 #include "losertree.h"	/* for the final merge in BookendSort */
 #include "sets.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -512,36 +513,38 @@ static size_t BookendMerge(char *dest, int numBookends, BOOKEND *bookend, size_t
     return n;
 }
 
-int BookendSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
+// Already in order?  One scan; on unordered input it stops at the first
+// element out of order, usually after two or three comparisons, and costs
+// at most n-1 comparisons in all.  Sorted (ties allowed): nothing to do.
+// Strictly descending: reverse in place, which keeps the sort stable because
+// no two keys are equal (3 copies per swapped pair, 1.5n in all).
+// Returns 1 if the array is now sorted (and *copies is the number of copies made).
+static int PresortedOrReversed(void *a, size_t n, size_t w, pfnCmpFcn compare, int *copies)
+{
+    char *A = (char*)a;
+    size_t i = 2; // a[0] and a[1] are compared once, here
+    *copies = 0;
+    if(compare(A, A + w) <= 0)
+    {
+	while(i < n && compare(A + (i-1)*w, A + i*w) <= 0) i++;
+	return i == n;
+    }
+    while(i < n && compare(A + (i-1)*w, A + i*w) > 0) i++;
+    if(i < n) return 0;
+    char *tmp = Malloc(w), *lo = A, *hi = A + (n-1)*w;
+    for(; lo < hi; lo += w, hi -= w)
+	{ memcpy(tmp, lo, w); memcpy(lo, hi, w); memcpy(hi, tmp, w); }
+    free(tmp);
+    *copies = 3*(n/2);
+    return 1;
+}
+
+int BookendSortClassic(void *a, size_t n, size_t w, pfnCmpFcn compare)
 {
     if(n < 2) return 0;
 
-    // Already in order?  One scan; on unordered input it stops at the first
-    // element out of order, usually after two or three comparisons, and costs
-    // at most n-1 comparisons in all.  Sorted (ties allowed): nothing to do.
-    // Strictly descending: reverse in place, which keeps the sort stable because
-    // no two keys are equal (3 copies per swapped pair, 1.5n in all).
-    {
-	char *A = (char*)a;
-	size_t i = 2; // a[0] and a[1] are compared once, here
-	if(compare(A, A + w) <= 0)
-	{
-	    while(i < n && compare(A + (i-1)*w, A + i*w) <= 0) i++;
-	    if(i == n) return 0;
-	}
-	else
-	{
-	    while(i < n && compare(A + (i-1)*w, A + i*w) > 0) i++;
-	    if(i == n)
-	    {
-		char *tmp = Malloc(w), *lo = A, *hi = A + (n-1)*w;
-		for(; lo < hi; lo += w, hi -= w)
-		    { memcpy(tmp, lo, w); memcpy(lo, hi, w); memcpy(hi, tmp, w); }
-		free(tmp);
-		return 3*(n/2);
-	    }
-	}
-    }
+    int pre;
+    if(PresortedOrReversed(a, n, w, compare, &pre)) return pre;
 
     int numBookends = BOOKEND_FACTOR * ((int)log(n) + 1), used = 0, nRuns = 0, p, r;
     size_t bookendSize = n/numBookends + 1, i, merged = 0;
@@ -642,6 +645,357 @@ int BookendSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
     free(runs);
     free(store);
     return numCopies;
+}
+
+/* BookendSort: a Bookend Sort that copies each record only about twice.
+** (The three-copy version with fixed circular bookends is BookendSortClassic, above.)  Stable.
+**
+** The bookend idea is the same, but the lists are made of BLOCKS of records and
+** are never copied into runs, except when more than Lmax = 2*sqrt(n)+16 lists
+** would be needed: then the lists are merged into one "run" (another block list),
+** which keeps the bookkeeping O(sqrt(n)) per list array.  At the end all the lists
+** and runs are merged with a loser tree.  Where the blocks live gives two forms:
+**
+**  FAST (separate workspace): blocks come from a workspace of their own, n*w bytes
+**	plus the spare pool below (16% more at n=2^22, w=8), and the final merge writes
+**	straight into the array.  Each record is copied twice (three times if it
+**	passed through a run).
+**  LEAN (almost in place): blocks are recycled from the array itself: a block of
+**	the array is free once all its records have been dealt, and a pool of spare
+**	blocks covers the partly filled ones.  The final merge builds one block list
+**	whose blocks are then permuted into place.  Extra memory is the spare pool,
+**	O(sqrt(n)) blocks of at least 512 bytes: 16% of the data at n=2^22, w=8, at
+**	most 1/16 for large n, but more than the data for small n (n=2^16, w=8);
+**	one record plus 8 bytes per record for records of 4 KiB or more.  About
+**	three copies per record, at most four.
+**
+** BookendSort uses FAST when the workspace can be had (malloc succeeds and
+** it is no more than BookendMaxExtra bytes) and LEAN otherwise.  Both forms
+** produce the same output.  Input that is already sorted is detected first by one
+** scan (no copies, n-1 comparisons); strictly descending input is reversed.
+**
+** Why a spare block always exists in LEAN: with i records dealt, the lists and
+** runs use at most i/B + 2*(lists) + (runs) blocks (one more per merge source
+** while merging) while floor(i/B) array blocks have been freed, so
+** S = 2*(Lmax + Rmax) + 4 spares suffice, Rmax = n/Lmax + 2.  With one record per
+** block (B = 1: records of 4 KiB or more, and smaller ones when n is small) no
+** block is ever partly filled, nothing is capped (no runs) and S = 1 suffices;
+** adversarial input can then make up to n/2 lists, whose integer bookkeeping is
+** the only extra cost.
+*/
+size_t BookendMaxExtra = (size_t)-1;	// largest workspace FAST may take; set lower to force LEAN
+#ifndef BB_BLOCK_BYTES
+#define BB_BLOCK_BYTES 4096
+#endif	// aim for blocks of this many bytes: the memory page size
+#ifndef BB_SINGLE_BYTES
+#define BB_SINGLE_BYTES 4096
+#endif	// records this long or longer are one per block
+#ifndef BB_POOL_SHARE
+#define BB_POOL_SHARE 16
+#endif	// the spare pool may not exceed 1/16 of the data
+
+typedef struct { int head, tail; size_t headOff, tailEnd, count; char *top, *bot; } BBLIST;
+
+typedef struct {
+    char *A, *spare;
+    size_t B, w, F, S;
+    int *next, *freeStack, nFree;
+    int copies;
+} BBPOOL;
+
+// Copies.  Apple's memcpy is very slow (about 3.5 GB/s, 13 times slower than the rest of
+// the sort) when it copies 8-64 KiB blocks within the array, as the LEAN form does in its
+// permutation; a loop of 16-byte vector loads and stores is not.  Elsewhere memcpy is fine.
+#if !defined(BB_VECCOPY) && defined(__APPLE__) && defined(__aarch64__)
+#define BB_VECCOPY 1
+#endif
+#if BB_VECCOPY
+typedef char BBVEC16 __attribute__((vector_size(16), may_alias, aligned(1)));
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) // else gcc calls memcpy again
+#endif
+static void BBVecCopy(void *d, const void *s, size_t len)
+{
+    char *to = d; const char *from = s;
+    for(; len >= 64; len -= 64, to += 64, from += 64)
+    {
+	BBVEC16 a = ((const BBVEC16 *)from)[0], b = ((const BBVEC16 *)from)[1];
+	BBVEC16 c = ((const BBVEC16 *)from)[2], e = ((const BBVEC16 *)from)[3];
+	((BBVEC16 *)to)[0] = a; ((BBVEC16 *)to)[1] = b; ((BBVEC16 *)to)[2] = c; ((BBVEC16 *)to)[3] = e;
+    }
+    if(len) memcpy(to, from, len);
+}
+#define BB_MOVE BBVecCopy
+#else
+#define BB_MOVE memcpy
+#endif
+#define BB_COPY(m, d, s, len) (BB_MOVE((d), (s), (len)), (m)->copies += (int)((len)/(m)->w))
+
+static char *BBBlk(const BBPOOL *m, int id)
+{
+    return (size_t)id < m->F ? m->A + (size_t)id * m->B * m->w : m->spare + ((size_t)id - m->F) * m->B * m->w;
+}
+static int BBGetBlk(BBPOOL *m) { assert(m->nFree > 0); return m->freeStack[--m->nFree]; }
+static void BBPutBlk(BBPOOL *m, int id) { m->freeStack[m->nFree++] = id; }
+
+static void BBNewList(BBPOOL *m, BBLIST *l, const char *x, size_t at) // holding only x, at slot "at"
+{
+    l->head = l->tail = BBGetBlk(m);
+    l->headOff = at; l->tailEnd = at + 1; l->count = 1;
+    l->top = l->bot = BBBlk(m, l->head) + m->w * at;
+    BB_COPY(m, l->top, x, m->w);
+}
+
+static void BBPushTop(BBPOOL *m, BBLIST *l, const char *x)
+{
+    if(l->headOff == 0)
+    {
+	int id = BBGetBlk(m);
+	m->next[id] = l->head;
+	l->head = id; l->headOff = m->B;
+    }
+    l->top = BBBlk(m, l->head) + m->w * --l->headOff;
+    BB_COPY(m, l->top, x, m->w);
+    l->count++;
+}
+
+static void BBAppend(BBPOOL *m, BBLIST *l, const char *x)
+{
+    if(l->tailEnd == m->B)
+    {
+	int id = BBGetBlk(m);
+	m->next[l->tail] = id;
+	l->tail = id; l->tailEnd = 0;
+    }
+    l->bot = BBBlk(m, l->tail) + m->w * l->tailEnd++;
+    BB_COPY(m, l->bot, x, m->w);
+    l->count++;
+}
+
+// drop the top record, freeing its block if that is now empty
+static void BBPopTop(BBPOOL *m, BBLIST *l)
+{
+    if(--l->count == 0) { BBPutBlk(m, l->head); return; }
+    if(++l->headOff == m->B)
+    {
+	int old = l->head;
+	l->head = m->next[old]; l->headOff = 0;
+	BBPutBlk(m, old);
+    }
+    l->top = BBBlk(m, l->head) + m->w * l->headOff;
+}
+
+// Merge the R lists "src" (earlier ones win ties) into the new list "out", or, if
+// out is NULL, straight into the array.
+static void BBMerge(BBPOOL *m, BBLIST **src, int R, pfnCmpFcn compare, BBLIST *out)
+{
+    size_t total = 0, i;
+    int r;
+    for(r=0; r<R; r++) total += src[r]->count;
+    LOSERTREE *tree = LoserAlloc(R, compare);
+    for(r=0; r<R; r++) LoserSet(tree, r, src[r]->top);
+    LoserBuild(tree);
+    for(i=0; (r = LoserWinner(tree)) >= 0; i++)
+    {
+	if(!out) BB_COPY(m, m->A + m->w*i, src[r]->top, m->w);
+	else if(i == 0) BBNewList(m, out, src[r]->top, 0);
+	else BBAppend(m, out, src[r]->top);
+	BBPopTop(m, src[r]);
+	if(src[r]->count) LoserAdvance(tree, src[r]->top);
+	else LoserRemoveWinner(tree);
+    }
+    assert(i == total);
+    LoserFree(tree);
+}
+
+// How much memory could we take without making the machine swap?  The memory that is available
+// (Linux, Cygwin: MemAvailable in /proc/meminfo; macOS: half the physical memory, since there
+// is no cheap way to ask); unlimited if we cannot tell.  Only asked about big workspaces.
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+static size_t BBAvailableRAM(void)
+{
+#ifdef __APPLE__
+    unsigned long long total = 0; size_t len = sizeof(total);
+    if(sysctlbyname("hw.memsize", &total, &len, NULL, 0) == 0 && total) return (size_t)(total/2);
+#else
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if(fp)
+    {
+	char line[256]; unsigned long long kb;
+	while(fgets(line, sizeof(line), fp))
+	    if(sscanf(line, "MemAvailable: %llu kB", &kb) == 1) { fclose(fp); return (size_t)(kb * 1024); }
+	fclose(fp);
+    }
+#endif
+    return (size_t)-1;
+}
+#define BB_BIG_WORKSPACE (64UL << 20) // below this, don't bother asking how much RAM there is
+
+// Returns the number of record copies, or -1 if "separate" is set and the
+// workspace could not be had (nothing has been touched then).
+static int BlockCore(void *a, size_t n, size_t w, pfnCmpFcn compare, int separate)
+{
+    BBPOOL m;
+    m.A = (char*)a; m.w = w; m.copies = 0;
+    size_t Lmax = 2*(size_t)sqrt((double)n) + 16;
+    // Block size: one record from BB_SINGLE_BYTES up.  Below that, enough records to
+    // fill BB_BLOCK_BYTES, but no more than keeps the spare pool within 1/BB_POOL_SHARE
+    // of the data, and never fewer than fill 512 bytes.
+    if(w >= BB_SINGLE_BYTES) m.B = 1;
+    else
+    {
+	size_t want = (BB_BLOCK_BYTES - 1 + w)/w, least = (511 + w)/w;
+	size_t pool = 2*(Lmax + n/Lmax + 2) + 4; // spare blocks, if B > 1
+	size_t room = n/(BB_POOL_SHARE * pool);
+	m.B = MAX(least, MIN(want, room));
+    }
+    m.F = separate ? 0 : n / m.B; // array blocks that can be recycled
+    int capped = m.B > 1;
+    size_t Rmax = capped ? n/Lmax + 2 : 0;
+    size_t cap = Lmax, used = 0, nRuns = 0, i, j;
+    m.S = m.B == 1 ? 1 : 2*(Lmax + Rmax) + 4; // with B = 1 one spare is enough
+    if(separate) m.S = n/m.B + (m.B == 1 ? 2 : 2*(Lmax + Rmax) + 4);
+    size_t nBlk = m.F + m.S;
+    if(separate)
+    {
+	size_t bytes = m.S * m.B * w + nBlk * 2 * sizeof(int);
+	if(bytes > BookendMaxExtra) return -1;
+	// leave at least half of the available memory alone, so that FAST never causes swapping
+	if(bytes >= BB_BIG_WORKSPACE && bytes > BBAvailableRAM()/2) return -1;
+	if(!(m.spare = malloc(m.S * m.B * w))) return -1;
+    }
+    else m.spare = Malloc(m.S * m.B * w);
+    m.next = Malloc(nBlk * sizeof(m.next[0]));
+    m.freeStack = Malloc(nBlk * sizeof(m.freeStack[0]));
+    m.nFree = 0;
+    for(i=nBlk; i-- > m.F; ) BBPutBlk(&m, i);
+    BBLIST *L = Malloc(cap * sizeof(L[0])), *run = Malloc((Rmax + 1) * sizeof(run[0]));
+    BBLIST **src = capped ? Malloc((Lmax + Rmax) * sizeof(src[0])) : NULL; // needed while dealing only if runs can form
+    size_t B = m.B, mid0 = B/2;
+
+    // deal the records into lists
+    for(i=0; i<n; i++)
+    {
+	const char *x = m.A + w*i;
+	size_t lo = 0, hi = used;
+	int onTop = 0, atBottom = 0;
+	while(lo < hi)
+	{
+	    size_t mid = (lo+hi)/2;
+	    if(compare(x, L[mid].top) < 0) { hi = mid; onTop = 1; continue; }
+	    int c = compare(x, L[mid].bot);
+	    if(c > 0) { hi = mid; onTop = 0; }
+	    else { lo = mid+1; atBottom = (c == 0); }
+	}
+	size_t k = lo;
+	if(k > 0 && atBottom) { --k; onTop = 0; }
+	if(!capped && k == used && used == cap) // grow the list array
+	{
+	    BBLIST *bigger = Malloc(2*cap * sizeof(L[0])); // not Realloc: see pool_alloc.h
+	    for(j=0; j<used; j++) bigger[j] = L[j];
+	    free(L);
+	    L = bigger; cap *= 2;
+	}
+	if(capped && k == used && used == Lmax) // no room for another list: make a run
+	{
+	    for(j=0; j<used; j++) src[j] = L+j;
+	    assert(nRuns < Rmax);
+	    BBMerge(&m, src, used, compare, run + nRuns++);
+	    used = k = 0;
+	}
+	if(k == used) BBNewList(&m, L + used++, x, mid0);
+	else if(onTop) BBPushTop(&m, L+k, x);
+	else BBAppend(&m, L+k, x);
+	if(!separate && (i+1) % B == 0) BBPutBlk(&m, i/B); // that block of the array is now free
+    }
+
+    // merge everything
+    BBLIST out;
+    int R = 0;
+    if(!capped) src = Malloc(used * sizeof(src[0]));
+    for(j=0; j<nRuns; j++) src[R++] = run+j;
+    for(j=0; j<used; j++) src[R++] = L+j;
+    if(separate)
+    {
+	BBMerge(&m, src, R, compare, NULL);
+	free(src); free(run); free(L);
+	free(m.freeStack); free(m.next); free(m.spare);
+	return m.copies;
+    }
+    BBMerge(&m, src, R, compare, &out);
+
+    // Permute the output blocks into place.  where[k] = block now holding output
+    // block k; holds[p] = output block now in block p, or -1.
+    size_t K = (n + B - 1) / B, rest = n - m.F * B;
+    int *where = Malloc(K * sizeof(where[0])), *holds = Malloc(nBlk * sizeof(holds[0]));
+    for(j=0; j<nBlk; j++) holds[j] = -1;
+    int id = out.head;
+    for(j=0; j<K; j++)
+    {
+	where[j] = id; holds[id] = j;
+	if(j+1 < K) id = m.next[id];
+    }
+    if(rest) // the short last block goes into the array's tail, which is no block
+    {
+	BB_COPY(&m, m.A + m.F*B*w, BBBlk(&m, where[K-1]), rest*w);
+	holds[where[K-1]] = -1;
+    }
+    size_t bytes = B*w;
+    // chains that start at an unused place: move its block in, which frees another place
+    for(j=0; j<m.F; j++)
+    {
+	if(holds[j] >= 0) continue;
+	size_t p = j;
+	while(p < m.F)
+	{
+	    size_t from = where[p];
+	    if(from == p) break;
+	    BB_COPY(&m, BBBlk(&m, p), BBBlk(&m, from), bytes);
+	    holds[p] = p; where[p] = p; holds[from] = -1;
+	    p = from;
+	}
+    }
+    // what is left are cycles: park one block in a spare that holds nothing
+    size_t tmp = m.F;
+    while(tmp < nBlk && holds[tmp] >= 0) tmp++;
+    assert(tmp < nBlk);
+    for(j=0; j<m.F; j++)
+    {
+	if((size_t)where[j] == j) continue;
+	int mine = holds[j];
+	assert(mine >= 0);
+	BB_COPY(&m, BBBlk(&m, tmp), BBBlk(&m, j), bytes);
+	size_t p = j;
+	while(1)
+	{
+	    size_t from = where[p];
+	    if(from == j) break; // that block is the parked one
+	    BB_COPY(&m, BBBlk(&m, p), BBBlk(&m, from), bytes);
+	    holds[p] = p; where[p] = p;
+	    p = from;
+	}
+	assert((size_t)mine == p);
+	BB_COPY(&m, BBBlk(&m, p), BBBlk(&m, tmp), bytes);
+	holds[p] = p; where[p] = p;
+    }
+    free(holds); free(where); free(src); free(run); free(L);
+    free(m.freeStack); free(m.next); free(m.spare);
+    return m.copies;
+}
+
+int BookendSortForm(void *a, size_t n, size_t w, pfnCmpFcn compare, int form)
+{
+    int cp;
+    if(n < 2 || PresortedOrReversed(a, n, w, compare, &cp)) return n < 2 ? 0 : cp;
+    if(form != BB_LEAN && (cp = BlockCore(a, n, w, compare, 1)) >= 0) return cp;
+    return BlockCore(a, n, w, compare, 0);
+}
+
+int BookendSort(void *a, size_t n, size_t w, pfnCmpFcn compare)
+{
+    return BookendSortForm(a, n, w, compare, BB_AUTO);
 }
 
 /* insertion sort. Good for lists that are already "nearly" sorted, ie no
@@ -1242,6 +1596,23 @@ do
 #endif
 
     printf("bSort: "); fflush(stdout);
+    _compareCount = 0;
+    t = uTime();
+    cpCnt  = BookendSortClassic(e, NUM, sizeof(ELEMENT), PreSortCmp);
+    cpCnt += BookendSortClassic(e, NUM, sizeof(ELEMENT), SortCmp);
+    cm = _compareCount; secs = uTime()-t;
+    stable = true;
+    for(i=0; i<NUM-1; i++)
+    {
+	assert(SortCmp(e+i, e+i+1) <= 0);
+	assert(SortCmp(a+i,e+i) == 0);
+	if(SortCmp(e+i, e+i+1) == 0 && PreSortCmp(e+i, e+i+1) > 0)
+	    stable = false; // but keep checking that it's sorted
+    }
+    printf("cm: %9d cp: %9d (%gs) %sstable\n", cm, cpCnt, secs,
+	stable?"":"un");
+
+    printf("bbSort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
     cpCnt  = BookendSort(e, NUM, sizeof(ELEMENT), PreSortCmp);
