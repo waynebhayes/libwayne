@@ -1199,8 +1199,8 @@ do
     printf("qsort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
-    cpCnt = PointerSort(QuickSort,a, NUM, sizeof(ELEMENT), PreSortCmp);
-    cpCnt += PointerSort(QuickSort,a, NUM, sizeof(ELEMENT), SortCmp);
+    cpCnt = QuickSort(a, NUM, sizeof(ELEMENT), PreSortCmp);
+    cpCnt += QuickSort(a, NUM, sizeof(ELEMENT), SortCmp);
     cm = _compareCount; secs = uTime()-t;
     stable = true;
     for(i=0; i<NUM-1; i++)
@@ -1248,8 +1248,8 @@ do
     printf("csort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
-    cpCnt = PointerSort(CombSort,b, NUM, sizeof(ELEMENT), PreSortCmp);
-    cpCnt += PointerSort(CombSort,b, NUM, sizeof(ELEMENT), SortCmp);
+    cpCnt = CombSort(b, NUM, sizeof(ELEMENT), PreSortCmp);
+    cpCnt += CombSort(b, NUM, sizeof(ELEMENT), SortCmp);
     cm = _compareCount; secs = uTime()-t;
     stable = true;
     for(i=0; i<NUM-1; i++)
@@ -1269,8 +1269,8 @@ do
     printf("msort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
-    cpCnt = PointerSort(MergeSort,c, NUM, sizeof(ELEMENT), PreSortCmp);
-    cpCnt += PointerSort(MergeSort,c, NUM, sizeof(ELEMENT), SortCmp);
+    cpCnt = MergeSort(c, NUM, sizeof(ELEMENT), PreSortCmp);
+    cpCnt += MergeSort(c, NUM, sizeof(ELEMENT), SortCmp);
     cm = _compareCount; secs = uTime()-t;
     stable = true;
     for(i=0; i<NUM-1; i++)
@@ -1290,8 +1290,8 @@ do
     printf("hsort: "); fflush(stdout);
     _compareCount = 0;
     t = uTime();
-    cpCnt = PointerSort(HeapSort,d, NUM, sizeof(ELEMENT), PreSortCmp);
-    cpCnt += PointerSort(HeapSort,d, NUM, sizeof(ELEMENT), SortCmp);
+    cpCnt = HeapSort(d, NUM, sizeof(ELEMENT), PreSortCmp);
+    cpCnt += HeapSort(d, NUM, sizeof(ELEMENT), SortCmp);
     cm = _compareCount; secs = uTime()-t;
     stable = true;
     for(i=0; i<NUM-1; i++)

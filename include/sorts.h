@@ -38,7 +38,7 @@ extern void InsertionSortInt(int A[],size_t k);
 ** space for pointers.  You have to tell it which SortFcn above to use.
 ** (One of the above.)
 */
-#if 1
+#if 0
 #define PointerSort(Sort,a,n,w,compare) Sort(a,n,w,compare)
 #else
 extern int PointerSort(SortFcn, void *, size_t nel, size_t width, pfnCmpFcn);

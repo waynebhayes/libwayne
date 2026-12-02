@@ -30,6 +30,7 @@ LIBWAYNE_SRCS = \
 	stack.c \
 	event.c \
 	heap.c \
+	losertree.c \
 	linked-list.c \
 	stats.c \
 	queue.c \
