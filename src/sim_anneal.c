@@ -113,7 +113,8 @@ void SimAnnealAutoSchedule(SIM_ANNEAL *sa) {
 
 
 void SimAnnealSetTolerance(SIM_ANNEAL *sa, double tolerance, unsigned long batchSize) {
-    if(tolerance < 0) Fatal("SimAnnealSetTolerance: tolerance must be >= 0, but is %g", tolerance);
+    // tolerance 0 would ask for infinite precision, so the run would never end; to not use a tolerance, don't call this
+    if(!(tolerance > 0)) Fatal("SimAnnealSetTolerance: tolerance must be > 0, but is %g", tolerance);
     sa->tolerance = tolerance;
     sa->batchSize = batchSize;
 }

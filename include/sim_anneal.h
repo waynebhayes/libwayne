@@ -45,9 +45,10 @@ Boolean SimAnnealSetSchedule(SIM_ANNEAL *sa, double tInitial, double tDecay);
 // Instead of spending exactly maxIters iterations spread evenly over the temperature schedule, spend however many
 // iterations each temperature needs for the score to settle there (SANA's "-tolerance"; see SANA.cpp,
 // runUsingConfidenceIntervals). Temperatures where the score is still changing get many iterations; temperatures where
-// it is flat (very hot, or nearly frozen) get few. tolerance is the target *relative* precision of the final score:
-// smaller is more careful and slower; 0 (the default) turns this off. When on, maxIters no longer sets the run length;
-// it's only used for the default batchSize. Set batchSize=0 for that default (sqrt(maxIters), at least 100).
+// it is flat (very hot, or nearly frozen) get few. tolerance is the target *relative* precision of the final score, and
+// must be > 0 (0 would mean infinite precision, so the run would never end): smaller is more careful and slower. This
+// mode is off unless you call this function. When on, maxIters no longer sets the run length; it's only used for the
+// default batchSize. Set batchSize=0 for that default (sqrt(maxIters), at least 100).
 void SimAnnealSetTolerance(SIM_ANNEAL *sa, double tolerance, unsigned long batchSize);
 void SimAnnealAutoSchedule(SIM_ANNEAL *sa); // to automatically create schedule
 int SimAnnealRun(SIM_ANNEAL *sa); // returns >0 if success, 0 if not done and can continue, <0 if error
