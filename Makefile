@@ -72,6 +72,13 @@ opt:
 debug:
 	$(MAKE) 'GDB=-ggdb' 'DEBUG=-DDEBUG=1' 'LIBOUT=libwayne-g.a' libwayne
 
+coverage-no-run:
+	$(MAKE) 'GDB=--coverage -ggdb' 'OPT=-O0' 'DEBUG=-DDEBUG=1' 'LIBOUT=libwayne-g.a' libwayne
+
+coverage:
+	$(MAKE) coverage-no-run
+	$(MAKE) 'CC=../bin/wgcc -ggdb --coverage' testlib
+
 shared-opt:
 	$(MAKE) 'OPT=-O2 -fPIC' 'LIBOUT=libwayne.a' libwayne
 
@@ -105,6 +112,7 @@ clean:
 	@# The following is meant to remove the non-Windows binary, ie stats but not stats.exe.
 	@/bin/rm -f bin/stats bin/raw_hashmap bin/hash
 	@/bin/rm -f *.a
+	@/bin/rm -f src/*.gc[nd][oa] tests/*.o tests/*.gc[nd][oa]
 	@$(MAKE) debug_clean
 	@$(MAKE) opt_clean
 

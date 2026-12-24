@@ -20,7 +20,7 @@ DIR="`dirname $0`"
 FIELD_SEP=" " # space
 PROFILE= # set to the single letter p for profiling
 PROF_OUT=
-CONVERT="$DIR/../gawk-trees/tools/convert/convert.awk"
+CONVERT="$DIR/../gawk-trees/tools/convert/awk/convert.awk"
 while true; do
     case "$1" in
     -T) FIELD_SEP="$TAB";;
@@ -42,13 +42,14 @@ HTREES=""
 
 if [ -n "$CONVERT" ]; then
 	if [ ! -f "$CONVERT" ]; then
-		: warn "alego: '$CONVERT' doesnt't exist"
+		warn "alego: '$CONVERT' doesn't exist"
 	elif [ -z "$AWKLIBPATH" ]; then
 		warn "alego: no point running '$CONVERT' because AWKLIBPATH isn't set"
 	elif [ ! -f "$AWKLIBPATH/htrees.so" ]; then
 		warn "alego: AWKLIBPATH is set, but can't find $AWKLIBPATH/htrees.so"
 	else
-		if CONVERTED=$("$CONVERT" "$PROG" ); then
+		if CONVERTED=$(gawk -f "$CONVERT" "$PROG" ); then
+			# TODO: also convert included files
 			PROG="$CONVERTED"
 			HTREES=" -lhtrees"
 		fi

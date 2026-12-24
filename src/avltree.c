@@ -458,7 +458,7 @@ Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 	}
 	else
 	{ // The height of the subtree has changed; need to check balance potentially all the way to the root
-		STACK *nodePath = StackAlloc(Log2(tree->n));
+		STACK *nodePath = StackAlloc(tree->n > 1 ? Log2(tree->n) : 1);
 		StackPush(nodePath, (foint){.v=&(tree->root)}); // Contains locatives
 		p = tree->root;
 		int cmp;
@@ -554,9 +554,7 @@ Boolean AvlTreeDelete(AVLTREE *tree, foint key)
 				else d2 = getBalance(c);
 				b = d2 > 0 ? getRight(c) : c->left;
 
-				if (b == NULL)  // Deleted node was just before leaf, rotation not possible
-					setBalance(c, 0);
-				else if(d2==d1) // d2!=0, single rotation
+				if(d2==d1) // d2!=0, single rotation
 				{ 
 					if ( getBalance(c) == 0)
 					{
@@ -614,7 +612,7 @@ static int AvlTreeTraverseHelper (foint globals, STACK* delete, AVLTREENODE *p, 
 
 int AvlTreeTraverse (foint globals, AVLTREE *tree, pFointTraverseFcn f)
 {
-	STACK* delete = StackAlloc(Log2(tree->n));
+	STACK* delete = StackAlloc(tree->n > 1 ? Log2(tree->n) : 1);
 	StartRead(tree);
 	int result = AvlTreeTraverseHelper(globals, delete, tree->root, f);
 
